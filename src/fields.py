@@ -1,0 +1,17 @@
+FIELDS = [
+    "company",
+    "company_public_response",
+    "company_response",
+    "complaint_id",
+    "date_received",
+    "date_sent_to_company",
+    "issue",
+    "product",
+    "state",
+    "sub_issue",
+    "sub_product",
+    "submitted_via",
+    "tags",
+    "timely",
+    "zip_code",
+]

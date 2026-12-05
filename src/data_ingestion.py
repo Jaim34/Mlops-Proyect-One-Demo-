@@ -1,61 +1,68 @@
-"""Fetch U.S. Treasury Debt to the Penny observations."""
+#extraccion de los datos asi como preparacion del db
+import pandas as pd
+import requests
+from fields import FIELDS
+from typing import Any 
 
-import argparse
-import csv
-import json
-from urllib.parse import urlencode
-from urllib.request import urlopen
-
-
-API_URL = (
-    "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/"
-    "v2/accounting/od/debt_to_penny"
-)
-FIELDS = ("record_date", "tot_pub_debt_out_amt")
+BASE_URL= "https://www.consumerfinance.gov/data-research/consumer-complaints/search/api/v1/"
 
 
-def fetch_records():
-    params = urlencode(
-        {
-            "fields": ",".join(FIELDS),
-            "sort": "-record_date",
-            "page[size]": "1000",
-        }
-    )
-    with urlopen(f"{API_URL}?{params}", timeout=30) as response:
-        payload = json.load(response)
-    records = payload.get("data")
-    if not isinstance(records, list) or not records:
-        raise ValueError("Treasury API returned no debt observations")
-    return normalize_records(records)
 
 
-def normalize_records(records):
-    normalized = []
-    for record in records:
-        try:
-            date = record["record_date"]
-            amount = float(record["tot_pub_debt_out_amt"])
-        except (KeyError, TypeError, ValueError) as error:
-            raise ValueError("Treasury API returned an invalid debt observation") from error
-        normalized.append({"record_date": date, "tot_pub_debt_out_amt": amount})
-    return normalized
 
+def extract_data(size: int = 100, **filters: Any) -> pd.DataFrame:
+    """Consulta la API del CFPB con paginación search_after y devuelve
 
-def write_records(records, output_path):
-    with open(output_path, "w", newline="", encoding="utf-8") as output_file:
-        writer = csv.DictWriter(output_file, fieldnames=FIELDS)
-        writer.writeheader()
-        writer.writerows(normalize_records(records))
+    un DataFrame limpio con las 15 columnas requeridas.
 
+    Args:
+        size: int. total number of records desired.
+        **filters: Optional params (ej. state="FL",
+                   company="EQUIFAX, INC.", date_received_min="2026-01-01").
+    """
+    registros: list[dict[str, Any]] = []
+    search_after: str | None = None
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", default="data/debt_to_penny_sample.csv")
-    args = parser.parse_args()
-    write_records(fetch_records(), args.output)
-    print(f"Wrote Treasury debt observations to {args.output}")
+    with requests.Session() as session:
+        while len(registros) < size:
+            batch_size = min(500, size - len(registros))
 
+            params: dict[str, Any] = {
+                "size": batch_size,
+                "no_aggs": "true",
+                "sort": "created_date_desc",
+                "field": CAMPOS,
+                **filters,
+            }
+            if search_after:
+                params["search_after"] = search_after
 
-if __name__ == "__main__":
-    main()
+            resp = session.get(CFPB_URL, params=params, timeout=30)
+            resp.raise_for_status()
+
+            hits = resp.json().get("hits", {}).get("hits", [])
+            if not hits:
+                break
+
+            for hit in hits:
+                src = hit.get("_source", {})
+                registros.append({campo: src.get(campo) for campo in CAMPOS})
+
+            ultimo_sort = hits[-1].get("sort")
+            if not ultimo_sort or len(ultimo_sort) < 2:
+                break
+
+            search_after = f"{ultimo_sort[0]}_{ultimo_sort[1]}"
+
+    df = pd.DataFrame(registros, columns=CAMPOS)
+
+    if not df.empty:
+        df["complaint_id"] = pd.to_numeric(
+            df["complaint_id"], errors="coerce"
+        ).astype("Int64")
+        for col_fecha in ["date_received", "date_sent_to_company"]:
+            df[col_fecha] = pd.to_datetime(
+                df[col_fecha], errors="coerce"
+            ).dt.strftime("%Y-%m-%d")
+
+    return df
