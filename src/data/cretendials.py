@@ -1,4 +1,0 @@
-credentials  = {
-    user : "YOUR_USER",
-    password : "YOUR_PASSWORD",
-}
